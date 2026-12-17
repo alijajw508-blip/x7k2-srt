@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>مفرّغ SRT</title>
+<style>
+  :root{--bg:#0f1115;--card:#181b22;--line:#2a2f3a;--txt:#e8eaf0;--mut:#9aa3b2;--acc:#4f8cff;--ok:#2ecc71;--err:#ff5d5d}
+  @media (prefers-color-scheme: light){:root{--bg:#f5f6f8;--card:#fff;--line:#dde1e8;--txt:#14171f;--mut:#5b6575}}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;line-height:1.6}
+  main{max-width:640px;margin:0 auto;padding:16px}
+  h1{font-size:1.35rem;margin:8px 0 2px}
+  p.sub{margin:0 0 16px;color:var(--mut);font-size:.9rem}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+  label{display:block;font-size:.85rem;color:var(--mut);margin-bottom:6px}
+  select,button,input[type=file]{width:100%;font:inherit;color:var(--txt)}
+  select{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px}
+  input[type=file]{background:var(--bg);border:1px dashed var(--line);border-radius:10px;padding:12px}
+  button{border:0;border-radius:10px;padding:12px;font-weight:600;cursor:pointer;background:var(--acc);color:#fff}
+  button.sec{background:var(--bg);color:var(--txt);border:1px solid var(--line)}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  .row{display:flex;gap:8px;margin-top:10px}
+  .bar{height:8px;background:var(--bg);border-radius:99px;overflow:hidden;margin-top:10px}
+  .bar>i{display:block;height:100%;width:0;background:var(--acc);transition:width .2s}
+  .bar.busy>i{width:40%;animation:mv 1.2s infinite ease-in-out}
+  @keyframes mv{0%{margin-inline-start:-40%}100%{margin-inline-start:100%}}
+  #status{font-size:.9rem;color:var(--mut);min-height:1.4em;margin-top:8px}
+  #status.err{color:var(--err)} #status.ok{color:var(--ok)}
+  textarea{width:100%;min-height:260px;background:var(--bg);color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:10px;font-family:ui-monospace,Consolas,monospace;font-size:.82rem;direction:ltr;text-align:left}
+  ul{margin:0;padding-inline-start:20px;color:var(--mut);font-size:.82rem}
+  [hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <h1>مفرّغ SRT (إنجليزي)</h1>
+  <p class="sub">يشتغل بالكامل داخل جهازك. الفيديو ما ينرفع لأي مكان.</p>
+
+  <div class="card">
+    <label for="file">اختار فيديو أو ملف صوت</label>
+    <input id="file" type="file" accept="video/*,audio/*">
+    <div style="height:12px"></div>
+    <label for="model">دقة النموذج</label>
+    <select id="model">
+      <option value="Xenova/whisper-tiny.en">سريع جداً (tiny، حوالي 40 ميغا)</option>
+      <option value="Xenova/whisper-base.en" selected>متوازن (base، حوالي 75 ميغا)</option>
+      <option value="Xenova/whisper-small.en">دقيق وبطيء (small، حوالي 250 ميغا)</option>
+    </select>
+    <div class="row"><button id="go" disabled>ابدأ التفريغ</button></div>
+    <div class="bar" id="bar"><i></i></div>
+    <div id="status"></div>
+  </div>
+
+  <div class="card" id="out" hidden>
+    <label>ملف الترجمة (SRT)</label>
+    <textarea id="srt" spellcheck="false"></textarea>
+    <div class="row">
+      <button id="dl">تنزيل .srt</button>
+      <button id="cp" class="sec">نسخ</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <ul>
+      <li>أول مرة ينزّل النموذج، وبعدها يتخزن بالمتصفح ويشتغل أسرع.</li>
+      <li>الأفضل فيديوات أقل من 20 دقيقة. الطويلة تحتاج رام وصبر.</li>
+      <li>خلّي الشاشة شغالة والصفحة مفتوحة حتى يخلص.</li>
+    </ul>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const fileEl = $('file'), goEl = $('go'), barEl = $('bar'), statusEl = $('status');
+let duration = 0, baseName = 'subtitles';
+
+const workerSrc = `
+import { pipeline, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3";
+env.allowLocalModels = false;
+let current = null, asr = null;
+const files = {};
+self.onmessage = async (e) => {
+  const { model, audio } = e.data;
+  try {
+    if (!asr || current !== model) {
+      asr = await pipeline('automatic-speech-recognition', model, {
+        dtype: 'q8', device: 'wasm',
+        progress_callback: (p) => {
+          if (p.status === 'progress' && p.total) {
+            files[p.file] = { l: p.loaded, t: p.total };
+            let l = 0, t = 0;
+            for (const k in files) { l += files[k].l; t += files[k].t; }
+            self.postMessage({ type: 'download', pct: t ? l / t : 0 });
+          }
+        }
+      });
+      current = model;
+    }
+    self.postMessage({ type: 'running' });
+    const out = await asr(audio, { return_timestamps: true, chunk_length_s: 30, stride_length_s: 5 });
+    self.postMessage({ type: 'done', chunks: out.chunks || [{ timestamp: [0, null], text: out.text }] });
+  } catch (err) {
+    self.postMessage({ type: 'error', msg: String(err && err.message || err) });
+  }
+};`;
+
+let worker = null;
+function getWorker() {
+  if (!worker) {
+    const url = URL.createObjectURL(new Blob([workerSrc], { type: 'text/javascript' }));
+    worker = new Worker(url, { type: 'module' });
+    worker.onmessage = onWorkerMsg;
+    worker.onerror = (e) => fail('تعذر تشغيل النموذج: ' + (e.message || 'خطأ غير معروف'));
+  }
+  return worker;
+}
+
+function setStatus(t, cls = '') { statusEl.textContent = t; statusEl.className = cls; }
+function fail(t) { setStatus(t, 'err'); barEl.classList.remove('busy'); barEl.firstElementChild.style.width = '0'; goEl.disabled = false; }
+
+function onWorkerMsg(e) {
+  const m = e.data;
+  if (m.type === 'download') {
+    barEl.classList.remove('busy');
+    barEl.firstElementChild.style.width = Math.round(m.pct * 100) + '%';
+    setStatus('جاري تنزيل النموذج… ' + Math.round(m.pct * 100) + '%');
+  } else if (m.type === 'running') {
+    barEl.firstElementChild.style.width = '';
+    barEl.classList.add('busy');
+    setStatus('جاري التفريغ… (ممكن ياخذ دقايق)');
+  } else if (m.type === 'done') {
+    const srt = toSrt(m.chunks);
+    barEl.classList.remove('busy'); barEl.firstElementChild.style.width = '100%';
+    goEl.disabled = false;
+    if (!srt.trim()) return setStatus('ما انلقى كلام بالملف.', 'err');
+    $('srt').value = srt; $('out').hidden = false;
+    setStatus('خلص ✔ تكدر تنزّل الملف.', 'ok');
+    $('out').scrollIntoView({ behavior: 'smooth' });
+  } else if (m.type === 'error') {
+    fail('صار خطأ: ' + m.msg);
+  }
+}
+
+function ts(sec) {
+  sec = Math.max(0, sec);
+  const h = Math.floor(sec / 3600), mi = Math.floor(sec % 3600 / 60), s = Math.floor(sec % 60);
+  const ms = Math.round((sec - Math.floor(sec)) * 1000);
+  const p = (n, l = 2) => String(n).padStart(l, '0');
+  return `${p(h)}:${p(mi)}:${p(s)},${p(Math.min(ms, 999), 3)}`;
+}
+function wrap(text, max = 42) {
+  const words = text.trim().split(/\s+/); const lines = []; let cur = '';
+  for (const w of words) {
+    if ((cur + ' ' + w).trim().length > max && cur) { lines.push(cur); cur = w; } else cur = (cur + ' ' + w).trim();
+  }
+  if (cur) lines.push(cur);
+  return lines.join('\n');
+}
+function toSrt(chunks) {
+  const items = chunks.filter(c => c.text && c.text.trim());
+  return items.map((c, i) => {
+    const start = c.timestamp[0] ?? 0;
+    let end = c.timestamp[1];
+    if (end == null || end <= start) end = items[i + 1]?.timestamp[0] ?? duration ?? start + 2;
+    if (end <= start) end = start + 2;
+    return `${i + 1}\n${ts(start)} --> ${ts(end)}\n${wrap(c.text)}\n`;
+  }).join('\n');
+}
+
+async function decode(file) {
+  const buf = await file.arrayBuffer();
+  const ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+  let audio;
+  try { audio = await ctx.decodeAudioData(buf); }
+  finally { ctx.close(); }
+  duration = audio.duration;
+  const n = audio.numberOfChannels, len = audio.length, out = new Float32Array(len);
+  for (let c = 0; c < n; c++) { const d = audio.getChannelData(c); for (let i = 0; i < len; i++) out[i] += d[i] / n; }
+  return out;
+}
+
+fileEl.addEventListener('change', () => {
+  goEl.disabled = !fileEl.files.length;
+  if (fileEl.files[0]) baseName = fileEl.files[0].name.replace(/\.[^.]+$/, '');
+});
+
+goEl.addEventListener('click', async () => {
+  const f = fileEl.files[0]; if (!f) return;
+  goEl.disabled = true; $('out').hidden = true;
+  barEl.classList.add('busy'); setStatus('جاري قراءة الصوت من الملف…');
+  try {
+    const audio = await decode(f);
+    setStatus('جاري تحميل النموذج…');
+    getWorker().postMessage({ model: $('model').value, audio }, [audio.buffer]);
+  } catch (err) {
+    fail('ما كدرت أقرأ الصوت من هذا الملف. جرّب تحوله إلى mp3 أو ملف أصغر. (' + (err.message || err) + ')');
+  }
+});
+
+$('dl').addEventListener('click', () => {
+  const blob = new Blob(['\ufeff' + $('srt').value], { type: 'application/x-subrip;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = baseName + '.srt'; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+});
+$('cp').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText($('srt').value); setStatus('اننسخ ✔', 'ok'); }
+  catch { $('srt').select(); setStatus('حدد النص وانسخه يدوياً.'); }
+});
+</script>
+</body>
+</html>
